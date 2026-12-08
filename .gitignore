@@ -1,0 +1,11 @@
+dbuildi
+dbuildi.exe
+dist/
+*.log.out
+
+# Added entries (5 items)
+*sublime*
+*.patch
+PLAN*.md
+QUESTION*.md
+ANSWER*

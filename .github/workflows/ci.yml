@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+# Cancel superseded runs of the same ref.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint (gofmt + vet)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: gofmt
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then
+            echo "These files need gofmt:"; echo "$out"; exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+
+  test:
+    name: Test (${{ matrix.os }}, Go ${{ matrix.go }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # NOTE: macos-13 (Intel) is retired and macos-14 retires on 2026-11-02.
+        # macos-latest is currently macos-26 (arm64); macos-15 is kept as a second macOS image.
+        os: [ubuntu-latest, windows-latest, macos-latest, macos-15]
+        go: [stable]
+        include:
+          - os: ubuntu-latest
+            go: oldstable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go }}
+      - name: Unit tests
+        run: go test -count=1 ./...
+      - name: Smoke test (successful build log -> exit 0)
+        shell: bash
+        run: go run . --no-growl --no-color < testdata/buildkit_ok.log
+      - name: Smoke test (failed build log -> exit 1)
+        shell: bash
+        run: |
+          if go run . --no-growl --no-color < testdata/buildkit_fail.log; then
+            echo "expected a non-zero exit code for a failed build"; exit 1
+          fi
+
+  build:
+    name: Cross-compile (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: [lint, test]
+    runs-on: ubuntu-latest   # Go cross-compiles everything; no macOS/Windows runner needed.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux,   goarch: amd64 }
+          - { goos: linux,   goarch: arm64 }
+          - { goos: darwin,  goarch: amd64 }
+          - { goos: darwin,  goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+          - { goos: windows, goarch: arm64 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          ext=""; [ "$GOOS" = windows ] && ext=".exe"
+          go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_SHA::7}" \
+            -o "dist/dbuildi-${GOOS}-${GOARCH}${ext}" .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dbuildi-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
